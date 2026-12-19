@@ -165,6 +165,91 @@ def _described(data: bytes | None) -> dict[str, tuple[str, object]]:
     return out
 
 
+def _ranges(nums: list[int]) -> str:
+    out, i = [], 0
+    nums = sorted(nums)
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+def _structure(data: bytes | None) -> dict[str, dict]:
+    """{sheet name: {"hidden_rows": [...], "hidden_cols": [...], "filter": ref, "tables": {name: ref}}}: the facts that
+    change what a formula sums without changing any cell text (SUBTOTAL skips hidden rows, a structured reference follows
+    its table's range)."""
+    if data is None:
+        return {}
+    ns = {"m": S[1:-1], "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    out: dict[str, dict] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = set(z.namelist())
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        for sh in wb.findall("m:sheets/m:sheet", ns):
+            target = rels.get(sh.get("{%s}id" % ns["r"]), "")
+            path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+            info = {"hidden_rows": [], "hidden_cols": [], "filter": "", "tables": {}}
+            out[sh.get("name")] = info
+            if path not in names:
+                continue
+            root = ET.fromstring(z.read(path))
+            for row in root.iter(S + "row"):
+                if row.get("hidden") in ("1", "true"):
+                    info["hidden_rows"].append(int(row.get("r")))
+            for col in root.iter(S + "col"):
+                if col.get("hidden") in ("1", "true"):
+                    info["hidden_cols"] += list(range(int(col.get("min")), min(int(col.get("max")), int(col.get("min")) + 1000) + 1))
+            af = root.find(S + "autoFilter")
+            info["filter"] = af.get("ref", "") if af is not None else ""
+            relpath = posixpath.join(posixpath.dirname(path), "_rels", posixpath.basename(path) + ".rels")
+            if relpath in names:
+                for r in ET.fromstring(z.read(relpath)):
+                    if r.get("Type", "").endswith("/table"):
+                        tgt = r.get("Target")
+                        tpath = tgt.lstrip("/") if tgt.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(path), tgt))
+                        if tpath in names:
+                            t = ET.fromstring(z.read(tpath))
+                            info["tables"][t.get("displayName") or t.get("name")] = t.get("ref", "")
+    return out
+
+
+def _col(n: int) -> str:
+    s = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def diff_structure(old: bytes | None, new: bytes | None) -> list[str]:
+    """Hidden rows and columns, filter ranges and table ranges that changed on sheets present in both versions. A new or
+    deleted sheet is already reported as such; its own hidden rows are not listed."""
+    if old is None or new is None:
+        return []
+    a, b = _structure(old), _structure(new)
+    lines = []
+    for name in b:
+        if name not in a:
+            continue
+        x, y = a[name], b[name]
+        for key, label, fmt in (("hidden_rows", "hidden rows", _ranges),
+                                ("hidden_cols", "hidden columns", lambda ns: ", ".join(_col(n) for n in sorted(ns)))):
+            if sorted(x[key]) != sorted(y[key]):
+                lines.append(f"{name}: {label} changed ({fmt(x[key]) or 'none'} -> {fmt(y[key]) or 'none'}); "
+                             "totals that skip hidden rows or columns can change without any cell changing")
+        if x["filter"] != y["filter"]:
+            lines.append(f"{name}: filter range changed ({x['filter'] or 'none'} -> {y['filter'] or 'none'})")
+        for t in sorted(set(x["tables"]) | set(y["tables"])):
+            if x["tables"].get(t) != y["tables"].get(t):
+                lines.append(f"{name}: table {t} range changed ({x['tables'].get(t, 'none')} -> {y['tables'].get(t, 'none')}); "
+                             "formulas that refer to the table by name follow its range")
+    return lines
+
+
 def diff_parts(old: bytes | None, new: bytes | None) -> list[str]:
     """Lines for the parts that were added, removed or changed. Parts are matched by name, so renumbering after a
     delete can show as a change."""
@@ -194,4 +279,8 @@ def diff_parts(old: bytes | None, new: bytes | None) -> list[str]:
             lines.append(f"{label}: {verb}")
     for (kind, verb), count in generic.items():
         lines.append(f"Macros: {verb}" if kind == "Macros" else f"{count} {kind.lower()}{'s' if count > 1 else ''}: {verb}")
+    try:
+        lines += diff_structure(old, new)
+    except Exception:       # an unusual workbook must not lose the other lines
+        pass
     return lines
