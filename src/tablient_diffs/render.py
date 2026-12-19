@@ -31,8 +31,9 @@ def render(files: list[FileDiff], summary: str | None = None) -> str:
     changed = [f for f in files if f.changed]
     if not changed:
         parts.append(("No cell, formula or format changes in the spreadsheets touched by this PR. "
-                     "Also compared: hidden rows and columns, filter and table ranges, charts and pivot tables. "
-                     "Not compared: conditional formatting, calculation settings, external links and named-range scope."))
+                     "Also compared: hidden rows and columns, worksheet filter ranges and table ranges, charts and pivot tables. "
+                     "Not compared: filter criteria, conditional formatting rules, calculation settings and external link targets. "
+                     "A part that could not be read is listed as a change, so it is not reported as clean."))
         return "\n".join(parts) + "\n"
     if summary:
         parts += [summary.strip()[:MAX_COMMENT // 2], ""]

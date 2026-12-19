@@ -209,12 +209,13 @@ def _explain(side: str, e: Exception) -> str:
     kind = type(e).__name__
     if kind in ("BadZipFile", "InvalidFileException"):
         why = "it is not a valid .xlsx file (damaged, or another format saved under this name)"
-    elif "XML" in kind or "ParseError" in kind or "syntax" in str(e).lower():
+    elif "XML" in kind or "ParseError" in kind or "syntax" in str(e).lower() or "invalid xml" in str(e).lower():
         why = "its XML could not be parsed (some tools write files Excel accepts but this reader does not)"
     elif "password" in str(e).lower() or "encrypt" in str(e).lower():
         why = "it is password-protected"
     else:
-        why = f"{kind}: {e}"
+        import re
+        why = f"{kind}: {re.sub(r'(?:[A-Za-z]:)?[\\/][^\\s:]*', '<path>', str(e))}"     # a temp path would make the same bytes read differently each run
     return f"the {side} version could not be read: {why}"
 
 
@@ -233,6 +234,6 @@ def diff_workbooks(path: str, old: bytes | None, new: bytes | None) -> FileDiff:
     status = "added" if old is None else "removed" if new is None else "modified"
     try:
         parts = diff_parts(old, new)
-    except Exception:  # an unreadable zip would already have failed above; never fail the run over extras
-        parts = []
+    except Exception as e:  # an unreadable zip would already have failed above; never fail the run over extras, never call it clean
+        parts = [f"Parts: charts, pivot tables, macros, images and structure could not be compared ({type(e).__name__}); open both files to check them"]
     return FileDiff(path, status, diff_texts(old_t, new_t), parts=parts)
