@@ -301,6 +301,24 @@ def test_pivot_changes_are_described(tmp_path):
     assert "values sum of Units -> average of Revenue" in line
 
 
+def test_comment_text_from_the_workbook_is_inert():
+    from tablient_diffs.diff import FileDiff, SheetChange
+    sc = SheetChange("x</summary>@octocat [a](http://e.example)`", "changed", 1, 0, "+a")
+    out = render([FileDiff("p`@team/x.xlsx", "modified", [sc], parts=["chart '@all <img src=x>'"])])
+    assert "<img" not in out and "</summary>@" not in out and "@octocat" not in out and "@team" not in out
+    assert "@all" not in out and "[a](" not in out.replace("\\[a](", "")
+
+
+def test_zip_bomb_is_refused_before_parsing():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/big.bin", b"\0" * (310 * 1024 * 1024))
+    fd = diff_workbooks("b.xlsx", None, buf.getvalue())
+    assert fd.status == "error" and "300 MB" in fd.error
+
+
 def _sales(tmp_path, name, table_ref="A1:B4", hide=None, filt=None):
     from openpyxl.worksheet.table import Table
     wb = openpyxl.Workbook()

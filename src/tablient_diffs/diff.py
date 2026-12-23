@@ -37,6 +37,22 @@ class FileDiff:
         return bool(self.sheets or self.parts) or self.status in ("added", "removed", "error")
 
 
+MAX_UNCOMPRESSED = 300 * 1024 * 1024   # a workbook that unpacks to more than this is refused (zip bomb guard)
+MAX_ENTRIES = 20_000
+
+
+def check_size(data: bytes) -> None:
+    """Refuse a zip whose declared sizes would exhaust the runner's memory when read. Raises ValueError."""
+    import io
+    import zipfile
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except zipfile.BadZipFile:
+        return                             # the reader reports it in its own words
+    if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:
+        raise ValueError("it unpacks to more than 300 MB, so it was not read")
+
+
 def to_text(data: bytes) -> str:
     """Cellprose text of a workbook given as bytes (no recalculation, no source name: both would add noise)."""
     from cellprose.gitflow import textconv
@@ -213,6 +229,8 @@ def _explain(side: str, e: Exception) -> str:
         why = "its XML could not be parsed (some tools write files Excel accepts but this reader does not)"
     elif "password" in str(e).lower() or "encrypt" in str(e).lower():
         why = "it is password-protected"
+    elif kind == "ValueError" and "unpacks" in str(e):
+        why = str(e)
     else:
         import re
         why = f"{kind}: {re.sub(r'(?:[A-Za-z]:)?[\\/][^\\s:]*', '<path>', str(e))}"     # a temp path would make the same bytes read differently each run
@@ -227,6 +245,8 @@ def diff_workbooks(path: str, old: bytes | None, new: bytes | None) -> FileDiff:
     texts = []
     for side, data in (("before", old), ("after", new)):
         try:
+            if data is not None:
+                check_size(data)
             texts.append(to_text(data) if data is not None else None)
         except Exception as e:  # corrupt or password-protected files must not fail the whole run
             return FileDiff(path, "error", error=_explain(side, e))

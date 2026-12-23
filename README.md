@@ -55,7 +55,7 @@ jobs:
 | `summarize` | `"false"` | `"true"` adds a short AI summary of the changes. |
 | `anthropic-api-key` | none | Needed only for the summary. |
 | `model` | `claude-haiku-5-5` | Model for the summary. |
-| `cellprose-source` | `cellprose>=0.3.0,<0.4` | pip requirement for [Cellprose](https://github.com/cellprose/cellprose), the open format each workbook is turned into before diffing. |
+| `cellprose-source` | `cellprose>=0.4.0,<0.5` | pip requirement for [Cellprose](https://github.com/cellprose/cellprose), the open format each workbook is turned into before diffing. |
 
 ## Privacy
 

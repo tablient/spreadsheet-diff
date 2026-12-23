@@ -19,7 +19,7 @@ inputs:
     default: claude-haiku-5-5
   cellprose-source:
     description: pip requirement for the open Cellprose library that turns each workbook into text.
-    default: cellprose>=0.3.0,<0.4
+    default: cellprose>=0.4.0,<0.5
 runs:
   using: composite
   steps:
@@ -27,7 +27,10 @@ runs:
       with:
         python-version: "3.12"
     - shell: bash
-      run: pip install "${{ inputs.cellprose-source }}" "${{ github.action_path }}"
+      env:
+        CELLPROSE_SOURCE: ${{ inputs.cellprose-source }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: pip install "$CELLPROSE_SOURCE" "$ACTION_PATH"
     - shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
