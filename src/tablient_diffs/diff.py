@@ -233,7 +233,9 @@ def _explain(side: str, e: Exception) -> str:
         why = str(e)
     else:
         import re
-        why = f"{kind}: {re.sub(r'(?:[A-Za-z]:)?[\\/][^\\s:]*', '<path>', str(e))}"     # a temp path would make the same bytes read differently each run
+        # a temp path would make the same bytes read differently each run
+        detail = re.sub(r"(?:[A-Za-z]:)?[\\/][^\\s:]*", "<path>", str(e))
+        why = f"{kind}: {detail}"
     return f"the {side} version could not be read: {why}"
 
 
