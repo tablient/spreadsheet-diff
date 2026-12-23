@@ -165,6 +165,148 @@ def _described(data: bytes | None) -> dict[str, tuple[str, object]]:
     return out
 
 
+MAX_COL = 16384
+
+
+def _merge(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sorted, overlapping or touching intervals joined, so two ways of writing the same hidden columns compare equal."""
+    out: list[tuple[int, int]] = []
+    for lo, hi in sorted(intervals):
+        if out and lo <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _hidden_rows(root) -> list[tuple[int, int]]:
+    """Hidden rows as intervals. A row element may omit its `r` index (it is then the row after the previous one)."""
+    out, last = [], 0
+    for row in root.iter(S + "row"):
+        n = int(row.get("r")) if row.get("r") is not None else last + 1
+        last = n
+        if row.get("hidden") in ("1", "true"):
+            out.append((n, n))
+    return _merge(out)
+
+
+def _hidden_cols(root) -> list[tuple[int, int]]:
+    """Hidden columns as intervals, however wide the group: nothing is clamped or expanded cell by cell."""
+    out = []
+    for col in root.iter(S + "col"):
+        if col.get("hidden") in ("1", "true"):
+            lo = int(col.get("min"))
+            hi = int(col.get("max") or lo)
+            if not 1 <= lo <= hi <= MAX_COL:
+                raise ValueError(f"column span {lo}-{hi} is outside the sheet")
+            out.append((lo, hi))
+    return _merge(out)
+
+
+def _structure(data: bytes | None) -> dict[str, dict]:
+    """{sheet name: {"hidden_rows": [(lo, hi)...], "hidden_cols": [...], "filter": ref, "tables": {name: ref},
+    "incomplete": [what could not be read]}}: the facts that change what a formula sums without changing any cell text
+    (SUBTOTAL skips hidden rows, a structured reference follows its table's range). Each fact is read on its own, so one
+    that cannot be read is reported as incomplete without losing the others; its value is then None."""
+    if data is None:
+        return {}
+    ns = {"m": S[1:-1], "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    out: dict[str, dict] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = set(z.namelist())
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        for sh in wb.findall("m:sheets/m:sheet", ns):
+            target = rels.get(sh.get("{%s}id" % ns["r"]), "")
+            path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+            info: dict = {"hidden_rows": [], "hidden_cols": [], "filter": "", "tables": {}, "incomplete": []}
+            out[sh.get("name")] = info
+            if path not in names:
+                info.update(hidden_rows=None, hidden_cols=None, filter=None, tables=None)
+                info["incomplete"] = ["sheet part missing"]
+                continue
+            try:
+                root = ET.fromstring(z.read(path))
+            except ET.ParseError:
+                info.update(hidden_rows=None, hidden_cols=None, filter=None, tables=None)
+                info["incomplete"] = ["sheet part unreadable"]
+                continue
+            for key, read in (("hidden_rows", _hidden_rows), ("hidden_cols", _hidden_cols)):
+                try:
+                    info[key] = read(root)
+                except (ValueError, TypeError):
+                    info[key] = None
+                    info["incomplete"].append(key)
+            af = root.find(S + "autoFilter")
+            info["filter"] = af.get("ref", "") if af is not None else ""
+            relpath = posixpath.join(posixpath.dirname(path), "_rels", posixpath.basename(path) + ".rels")
+            if relpath in names:
+                try:
+                    tables = {}
+                    for r in ET.fromstring(z.read(relpath)):
+                        if r.get("Type", "").endswith("/table"):
+                            tgt = r.get("Target")
+                            tpath = tgt.lstrip("/") if tgt.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(path), tgt))
+                            if tpath in names:
+                                t = ET.fromstring(z.read(tpath))
+                                tables[t.get("displayName") or t.get("name")] = t.get("ref", "")
+                    info["tables"] = tables
+                except (ET.ParseError, KeyError):
+                    info["tables"] = None
+                    info["incomplete"].append("tables")
+    return out
+
+
+def _col(n: int) -> str:
+    s = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _col_ranges(intervals: list[tuple[int, int]]) -> str:
+    return ", ".join(_col(lo) if lo == hi else f"{_col(lo)}-{_col(hi)}" for lo, hi in intervals)
+
+
+def _row_ranges(intervals: list[tuple[int, int]]) -> str:
+    return ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in intervals)
+
+
+_LABEL = {"hidden_rows": "hidden rows", "hidden_cols": "hidden columns", "tables": "table ranges"}
+
+
+def diff_structure(old: bytes | None, new: bytes | None) -> list[str]:
+    """Hidden rows and columns, filter ranges and table ranges that changed on sheets present in both versions. A new or
+    deleted sheet is already reported as such; its own hidden rows are not listed. A fact that could not be read in
+    either version gets a line of its own, and every other fact is still compared."""
+    if old is None or new is None:
+        return []
+    a, b = _structure(old), _structure(new)
+    lines = []
+    for name in b:
+        if name not in a:
+            continue
+        x, y = a[name], b[name]
+        for key, fmt in (("hidden_rows", _row_ranges), ("hidden_cols", _col_ranges)):
+            if x[key] is None or y[key] is None:
+                lines.append(f"{name}: {_LABEL[key]} could not be compared ({', '.join(sorted(set(x['incomplete'] + y['incomplete'])))}); "
+                             "a change there would not be reported")
+            elif x[key] != y[key]:
+                lines.append(f"{name}: {_LABEL[key]} changed ({fmt(x[key]) or 'none'} -> {fmt(y[key]) or 'none'}); "
+                             "totals that skip hidden rows or columns can change without any cell changing")
+        if x["filter"] is not None and y["filter"] is not None and x["filter"] != y["filter"]:
+            lines.append(f"{name}: filter range changed ({x['filter'] or 'none'} -> {y['filter'] or 'none'})")
+        if x["tables"] is None or y["tables"] is None:
+            lines.append(f"{name}: table ranges could not be compared; a change there would not be reported")
+        else:
+            for t in sorted(set(x["tables"]) | set(y["tables"])):
+                if x["tables"].get(t) != y["tables"].get(t):
+                    lines.append(f"{name}: table {t} range changed ({x['tables'].get(t, 'none')} -> {y['tables'].get(t, 'none')}); "
+                                 "formulas that refer to the table by name follow its range")
+    return lines
+
+
 def diff_parts(old: bytes | None, new: bytes | None) -> list[str]:
     """Lines for the parts that were added, removed or changed. Parts are matched by name, so renumbering after a
     delete can show as a change."""
@@ -194,4 +336,9 @@ def diff_parts(old: bytes | None, new: bytes | None) -> list[str]:
             lines.append(f"{label}: {verb}")
     for (kind, verb), count in generic.items():
         lines.append(f"Macros: {verb}" if kind == "Macros" else f"{count} {kind.lower()}{'s' if count > 1 else ''}: {verb}")
+    try:
+        lines += diff_structure(old, new)
+    except Exception as e:      # an unusual workbook must not lose the other lines, and must not look clean
+        lines.append(f"Structure: hidden rows and columns, filters and tables could not be compared ({type(e).__name__}); "
+                     "open both files to check them")
     return lines

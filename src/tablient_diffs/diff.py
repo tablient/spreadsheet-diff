@@ -37,6 +37,22 @@ class FileDiff:
         return bool(self.sheets or self.parts) or self.status in ("added", "removed", "error")
 
 
+MAX_UNCOMPRESSED = 300 * 1024 * 1024   # a workbook that unpacks to more than this is refused (zip bomb guard)
+MAX_ENTRIES = 20_000
+
+
+def check_size(data: bytes) -> None:
+    """Refuse a zip whose declared sizes would exhaust the runner's memory when read. Raises ValueError."""
+    import io
+    import zipfile
+    try:
+        infos = zipfile.ZipFile(io.BytesIO(data)).infolist()
+    except zipfile.BadZipFile:
+        return                             # the reader reports it in its own words
+    if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:
+        raise ValueError("it unpacks to more than 300 MB, so it was not read")
+
+
 def to_text(data: bytes) -> str:
     """Cellprose text of a workbook given as bytes (no recalculation, no source name: both would add noise)."""
     from cellprose.gitflow import textconv
@@ -209,12 +225,17 @@ def _explain(side: str, e: Exception) -> str:
     kind = type(e).__name__
     if kind in ("BadZipFile", "InvalidFileException"):
         why = "it is not a valid .xlsx file (damaged, or another format saved under this name)"
-    elif "XML" in kind or "ParseError" in kind or "syntax" in str(e).lower():
+    elif "XML" in kind or "ParseError" in kind or "syntax" in str(e).lower() or "invalid xml" in str(e).lower():
         why = "its XML could not be parsed (some tools write files Excel accepts but this reader does not)"
     elif "password" in str(e).lower() or "encrypt" in str(e).lower():
         why = "it is password-protected"
+    elif kind == "ValueError" and "unpacks" in str(e):
+        why = str(e)
     else:
-        why = f"{kind}: {e}"
+        import re
+        # a temp path would make the same bytes read differently each run
+        detail = re.sub(r"(?:[A-Za-z]:)?[\\/][^\\s:]*", "<path>", str(e))
+        why = f"{kind}: {detail}"
     return f"the {side} version could not be read: {why}"
 
 
@@ -226,6 +247,8 @@ def diff_workbooks(path: str, old: bytes | None, new: bytes | None) -> FileDiff:
     texts = []
     for side, data in (("before", old), ("after", new)):
         try:
+            if data is not None:
+                check_size(data)
             texts.append(to_text(data) if data is not None else None)
         except Exception as e:  # corrupt or password-protected files must not fail the whole run
             return FileDiff(path, "error", error=_explain(side, e))
@@ -233,6 +256,6 @@ def diff_workbooks(path: str, old: bytes | None, new: bytes | None) -> FileDiff:
     status = "added" if old is None else "removed" if new is None else "modified"
     try:
         parts = diff_parts(old, new)
-    except Exception:  # an unreadable zip would already have failed above; never fail the run over extras
-        parts = []
+    except Exception as e:  # an unreadable zip would already have failed above; never fail the run over extras, never call it clean
+        parts = [f"Parts: charts, pivot tables, macros, images and structure could not be compared ({type(e).__name__}); open both files to check them"]
     return FileDiff(path, status, diff_texts(old_t, new_t), parts=parts)

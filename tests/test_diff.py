@@ -299,3 +299,55 @@ def test_pivot_changes_are_described(tmp_path):
     (line,) = fd.parts
     assert "pivot table 'Sales' from Data!A1:C50" in line
     assert "values sum of Units -> average of Revenue" in line
+
+
+def test_comment_text_from_the_workbook_is_inert():
+    from tablient_diffs.diff import FileDiff, SheetChange
+    sc = SheetChange("x</summary>@octocat [a](http://e.example)`", "changed", 1, 0, "+a")
+    out = render([FileDiff("p`@team/x.xlsx", "modified", [sc], parts=["chart '@all <img src=x>'"])])
+    assert "<img" not in out and "</summary>@" not in out and "@octocat" not in out and "@team" not in out
+    assert "@all" not in out and "[a](" not in out.replace("\\[a](", "")
+
+
+def test_zip_bomb_is_refused_before_parsing():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/big.bin", b"\0" * (310 * 1024 * 1024))
+    fd = diff_workbooks("b.xlsx", None, buf.getvalue())
+    assert fd.status == "error" and "300 MB" in fd.error
+
+
+def _sales(tmp_path, name, table_ref="A1:B4", hide=None, filt=None):
+    from openpyxl.worksheet.table import Table
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    for row in [("Item", "Amount"), ("A", 10), ("B", 20), ("C", 30)]:
+        ws.append(row)
+    ws.add_table(Table(displayName="Sales", ref=table_ref))
+    ws["C1"], ws["C2"] = "=SUBTOTAL(109,B2:B4)", "=SUM(Sales[Amount])"
+    if hide:
+        ws.row_dimensions[hide].hidden = True
+    p = tmp_path / name
+    wb.save(p)
+    return p.read_bytes()
+
+
+def test_hiding_a_row_is_reported(tmp_path):
+    fd = diff_workbooks("m.xlsx", _sales(tmp_path, "a.xlsx"), _sales(tmp_path, "b.xlsx", hide=3))
+    assert fd.changed and not fd.sheets
+    assert any("hidden rows changed (none -> 3)" in p for p in fd.parts)
+
+
+def test_a_table_range_change_is_reported(tmp_path):
+    fd = diff_workbooks("m.xlsx", _sales(tmp_path, "a.xlsx"), _sales(tmp_path, "b.xlsx", table_ref="A1:B3"))
+    assert fd.changed
+    assert any("table Sales range changed (A1:B4 -> A1:B3)" in p for p in fd.parts)
+
+
+def test_unchanged_structure_stays_quiet(tmp_path):
+    a = _sales(tmp_path, "a.xlsx", hide=3)
+    fd = diff_workbooks("m.xlsx", a, _sales(tmp_path, "b.xlsx", hide=3))
+    assert not fd.parts and not fd.sheets

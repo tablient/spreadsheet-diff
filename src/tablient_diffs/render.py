@@ -8,6 +8,13 @@ MAX_COMMENT = 60_000  # GitHub's limit is 65,536 characters
 PER_SHEET_LINES = 200
 
 
+def _safe(text: str) -> str:
+    """Make text from a workbook or file name inert in a PR comment: no HTML, links, code-span breakout or @mentions."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
+    text = text.replace("[", "\\[").replace("@", "@\u200b").replace("\n", " ").replace("\r", " ")
+    return text
+
+
 def _fence(text: str) -> str:
     fence = "```"
     while fence in text:
@@ -22,7 +29,7 @@ def _sheet_block(s, budget: int) -> str:
     if len(body) > budget:
         body, truncated = body[:max(budget, 0)], True
     note = "\n_Diff truncated; see the file in the Files tab._\n" if truncated else ""
-    label = f"{s.name}: {s.status}, +{s.added} / -{s.removed} lines"
+    label = f"{_safe(s.name)}: {s.status}, +{s.added} / -{s.removed} lines"
     return f"<details><summary>{label}</summary>\n\n{_fence(body)}\n{note}</details>\n"
 
 
@@ -30,7 +37,10 @@ def render(files: list[FileDiff], summary: str | None = None) -> str:
     parts = [MARKER, "### Spreadsheet changes", ""]
     changed = [f for f in files if f.changed]
     if not changed:
-        parts.append("No cell, formula or format changes in the spreadsheets touched by this PR.")
+        parts.append(("No cell, formula or format changes in the spreadsheets touched by this PR. "
+                     "Also compared: hidden rows and columns, worksheet filter ranges and table ranges, charts and pivot tables. "
+                     "Not compared: filter criteria, conditional formatting rules, calculation settings and external link targets. "
+                     "A part that could not be read is listed as a change, so it is not reported as clean."))
         return "\n".join(parts) + "\n"
     if summary:
         parts += [summary.strip()[:MAX_COMMENT // 2], ""]
@@ -49,21 +59,21 @@ def render(files: list[FileDiff], summary: str | None = None) -> str:
 
     omitted = 0
     for i, f in enumerate(changed):
-        head = [f"#### `{f.path}` ({f.status})"]
+        head = [f"#### `{_safe(f.path)}` ({f.status})"]
         if f.status == "error":
-            head += [f"Could not compare this workbook: {f.error}.", ""]
+            head += [f"Could not compare this workbook: {_safe(f.error)}.", ""]
         else:
             if f.sheets:
-                head += [f"{len(f.sheets)} sheet(s) changed: " + ", ".join(f"`{s.name}`" for s in f.sheets), ""]
+                head += [f"{len(f.sheets)} sheet(s) changed: " + ", ".join(f"`{_safe(s.name)}`" for s in f.sheets), ""]
             if f.parts:
-                head += ["Charts, pivot tables and other parts:", *[f"- {p}" for p in f.parts], ""]
+                head += ["Charts, pivot tables and other parts:", *[f"- {_safe(p)}" for p in f.parts], ""]
         if not add(head):
             omitted = len(changed) - i
             break
         full = False
         for s in f.sheets:
             if not add([_sheet_block(s, room // 2)]):
-                parts.append(f"_More changes omitted (comment size limit): `{s.name}` and later sheets._")
+                parts.append(f"_More changes omitted (comment size limit): `{_safe(s.name)}` and later sheets._")
                 full = True
                 break
         if full:
