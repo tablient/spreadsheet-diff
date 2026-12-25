@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 license = {text = "PolyForm-Shield-1.0.0"}
 authors = [{name = "Tablient"}]
 # The open Cellprose library (Apache-2.0, on PyPI) does the workbook-to-text step.
-dependencies = ["cellprose>=0.3.0,<0.4", "openpyxl>=3.1.5"]
+dependencies = ["cellprose>=0.3.0,<0.5", "openpyxl>=3.1.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=9.2.0"]
